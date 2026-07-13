@@ -1,0 +1,522 @@
+================================================================================
+            Claude Code 一键安装配置工具 —— 产品需求文档（PRD）
+                    专为 Windows 10/11 平台设计
+================================================================================
+
+版本：v1.1（已修正）
+最后更新：2026-07-13
+状态：待开发确认
+目标平台：Windows 10 / Windows 11（仅限64位）
+
+================================================================================
+1. 项目目标
+================================================================================
+
+开发一个 Windows 桌面应用程序，用户通过简单图形界面，一键完成：
+
+- Node.js 环境安装（或升级）
+- Claude Code 命令行工具安装
+- 第三方模型（如 DeepSeek）的 API Key 配置
+
+最终实现：Windows 用户无需打开终端，无需手动编辑配置文件，无需了解任何
+命令行知识，即可使用 Claude Code（并接入国内模型）。
+
+核心卖点：傻瓜式操作，无需翻墙，开箱即用，专为 Windows 用户量身打造。
+
+================================================================================
+2. 目标用户
+================================================================================
+
+- 不熟悉命令行操作的 Windows AI 应用爱好者
+- 需要快速搭建 Claude Code 本地环境的 Windows 开发者
+- 希望使用 DeepSeek 等国内模型的 Windows 用户（避免官方地区限制）
+
+================================================================================
+3. 核心功能清单（优先级标注）
+================================================================================
+
+功能模块               详细描述                                优先级
+---------------------- --------------------------------------- ----------
+Node.js 一键安装      检测本地 Node.js；若未安装或版本过低，   P0
+                      弹出官方 MSI 安装程序（非静默），
+                      用户手动完成安装；脚本等待安装结束并继续。
+
+Claude Code 安装      通过 npm install -g @anthropic-ai/claude-code P0
+                      安装；若已安装，检查更新。
+
+模型选择与配置        提供下拉菜单（Claude 官方 / DeepSeek /   P0
+                      其他）；用户仅需输入 API Key；
+                      程序自动生成对应的环境变量或配置文件。
+
+环境检测与修复        自动检测 PATH、Node.js 版本、npm 版本， P1
+                      给出修复建议（如手动添加 PATH）。
+
+代理支持（可选）      提供代理设置入口，用户可填写 http/https  P2
+                      代理，用于 npm 安装或官方模型访问。
+
+日志显示              在 GUI 中显示实时安装日志（含下载进度），P1
+                      方便用户了解进度。
+
+卸载功能              通过控制面板或 msiexec 命令卸载          P2
+                      Node.js 和 Claude Code，清理环境变量。
+
+================================================================================
+4. 技术选型
+================================================================================
+
+项目               选型                                  理由
+------------------ ------------------------------------- --------------------
+GUI 框架           PyQt5（备选 Tkinter）                Windows 原生风格，专业
+后端逻辑           Python 3.9+（仅限 Windows 版）      使用 subprocess 管理进程
+打包分发           Nuitka + Inno Setup                 编译为机器码，生成标准
+                                                       Windows 安装包
+Node.js 集成       官方 .msi 安装包，通过 msiexec       标准 Windows 安装方式，
+                   /passive 参数启动（带进度条）        用户可看到安装进度
+配置管理           os.environ（当前进程）+ winreg       环境变量持久化，不依赖
+                   写入注册表实现永久配置               第三方库
+                  + Windows 凭据管理器存 API Key        敏感信息加密存储
+依赖管理           requests（下载）、hashlib（校验）、  轻量且功能明确
+                   keyring（凭据管理，可选）
+安装包制作         Inno Setup                          生成标准 Windows 安装程序
+
+================================================================================
+5. 详细实现流程
+================================================================================
+
+5.1 启动与检测
+
+1. 程序启动时，首先检测是否以管理员身份运行（使用 ctypes.windll.shell32.
+   IsUserAnAdmin()）。
+   - 若不是，弹窗提示："建议以管理员身份运行本程序，以避免安装权限问题。"
+   - 用户可选择"以管理员身份重启"或"继续（部分功能可能受限）"。
+   - 若选择继续，在后续需要管理员权限的操作（如 npm install -g 到系统目录）
+     前再次提示。
+
+2. 检查系统是否已安装 Node.js（执行 node --version，捕获 stdout）。
+   - 若已安装，读取版本号：
+     * 若 >= 18.x，则跳过安装，直接进入"安装 Claude Code"阶段。
+     * 若 < 18.x，提示用户版本过低，并提供"升级 Node.js"按钮。
+   - 若未安装，显示"安装 Node.js"按钮（主功能入口）。
+
+3. 同时检查 npm 是否可用（执行 npm --version）。
+4. 检查系统可选依赖：Git（git --version）、Visual C++ Redistributable
+   （查询注册表），若缺失给出提示（非阻断，但告知用户可能影响部分功能）。
+
+5.2 Node.js 安装（重点！Windows 专属处理）
+
+操作流程：
+- 用户点击"安装 Node.js"后，程序从国内镜像下载指定版本的 .msi 安装包
+  （推荐 node-v20.18.0-x64.msi，LTS 版本）。
+- 下载过程显示进度条（百分比 + 已下载/总大小）。
+- 下载完成后，进行 SHA256 哈希校验（与官方发布的 SHASUMS256.txt 比对），
+  校验失败则提示重新下载或切换镜像源。
+- 校验通过后，启动安装：
+  subprocess.run(["msiexec.exe", "/i", msi_path, "/passive"], timeout=600)
+  使用 /passive 参数（显示进度条，非完全静默），用户可以看到安装进度，
+  默认安装至 C:\Program Files\nodejs\（标准路径，无需修改）。
+  注意：/passive 不提供目录选择界面。若需自定义安装目录，去掉 /passive
+  改用完整 UI 模式（subprocess.run(["msiexec.exe", "/i", msi_path])）。
+- 此调用会阻塞当前线程，直到用户完成或取消安装界面。
+  注意：必须在 QThread 中调用，避免阻塞 GUI 主线程。
+
++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ ！关键坑及其处理（Windows 特有，必须遵守）
++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+坑（Windows 特有）：
+msiexec.exe 进程在安装结束后，可能在任务管理器中残留长达 10 分钟。如果
+脚本使用轮询进程列表（如 tasklist | findstr msiexec）来判断安装是否结束，
+会因为看到残留进程而误判安装未完成，导致 GUI 永久卡死。
+
+处理方法（强制）：
+- 必须使用 subprocess.run() 或 subprocess.call()，它们直接等待的是由
+  本脚本启动的那个具体的 msiexec.exe 子进程的结束，而不是去系统中查找
+  所有同名进程。因此完全不受进程残留问题影响。
+- run() 返回后，立即检查 returncode：
+  * returncode == 0    -> 安装成功（用户点击了"完成"）
+  * returncode == 1602 -> 用户取消了安装（ERROR_INSTALL_USEREXIT）
+  * returncode == 3010 -> 安装成功，但需要重启系统
+  * 其他               -> 安装失败，给出友好提示（含错误码和解决建议）
+- 设置 timeout=600（10分钟超时），防止意外无限等待；若超时，提示用户
+  检查安装状态并手动完成。
+- 【禁止】不要在 msiexec 相关场景下使用 tasklist 做完成判断，进程残留会
+  导致误判；tasklist 仅用于其他进程（如检查 npm 是否卡死）。
+
++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+后续操作（Windows 专属）：
+- 安装完成后，再次调用 node --version 验证安装。
+- PATH 更新（关键！）：
+  * MSI 安装器通常会自动将 Node.js 写入系统 PATH，但当前 Python 进程的
+    os.environ["PATH"] 不会自动刷新。
+  * 必须从注册表重新读取系统 PATH 并合并到当前进程：
+    import winreg
+    key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+    sys_path, _ = winreg.QueryValueEx(key, "PATH")
+    user_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment")
+    user_path, _ = winreg.QueryValueEx(user_key, "PATH")
+    os.environ["PATH"] = sys_path + os.pathsep + user_path
+  * 【警告】绝对不要用 setx 命令修改 PATH！
+    setx 对变量值有 1024 字符的硬限制。Windows 用户的 PATH 通常远超此长度，
+    执行 setx PATH "..." 会静默截断 PATH，导致用户系统环境被破坏。
+  * 如需永久添加 PATH，仅使用 winreg.SetValueEx() 写入注册表（无长度限制）。
+
+5.3 安装 Claude Code（Windows 环境）
+
+- 在安装前，检测 Node.js 的安装类型：
+  * 若 node.exe 在 C:\Program Files\nodejs\（系统级安装），npm install -g
+    需要管理员权限。若当前未以管理员运行，弹窗提示用户重启提权。
+  * 若用户坚持不提升权限，可尝试配置 npm prefix 到用户目录（但不推荐）。
+- 验证 Node.js 可用后，在 QThread 中执行：
+  npm install -g @anthropic-ai/claude-code
+- 若 npm 下载速度慢，自动临时设置淘宝镜像：
+  npm config set registry https://registry.npmmirror.com
+  安装完成后可恢复原配置（或保留，后续安装更快）。
+- 捕获安装输出（stdout 和 stderr），通过信号/槽机制实时显示在 GUI 日志区域。
+- 安装成功后，检查 claude 命令是否在 PATH 中：
+  执行 where claude（Windows 命令）。
+- 若找不到，将 npm 全局安装目录添加到 PATH：
+  Windows 下 npm 全局安装目录：
+  %USERPROFILE%\AppData\Roaming\npm
+  注意：使用 winreg（而非 setx）将上述路径添加到用户 PATH 中。
+
+5.4 模型配置（核心卖点，Windows 专属处理）
+
+- 界面：下拉框选择"DeepSeek"或"Claude（官方）"或"自定义"。
+- DeepSeek 配置（默认推荐）：
+  - 用户仅需输入 API Key。
+  - 格式校验：
+    * 非空 + 长度 >= 20 字符 + 不含空格和换行符
+    * 不强制 "sk-" 前缀（不同厂商 Key 格式各异）
+  - API Key 存储：
+    * 使用 Windows 凭据管理器（Credential Manager）或 keyring 库加密存储，
+      不以明文写入注册表或文件。
+    * 备选（若凭据管理器不可用）：写入 %USERPROFILE%\.claude.json 文件，
+      设置文件权限为仅当前用户可读。
+  - 非敏感配置（模型名称、Base URL）：
+    * 通过 winreg 写入用户环境变量（HKCU\Environment），新 cmd 窗口自动生效。
+  - 环境变量设置：
+    ANTHROPIC_BASE_URL   = "https://api.deepseek.com/anthropic"
+    ANTHROPIC_MODEL      = "deepseek-chat"（或从下拉列表选择）
+    ANTHROPIC_AUTH_TOKEN = <从凭据管理器读取>
+    注意：ANTHROPIC_BASE_URL 需要在开发前用 curl 实际验证该端点是否可用。
+  - 同时生成配置文件 %USERPROFILE%\.claude.json：
+    { "apiKeyHelper": "..." } 或由环境变量继承（推荐只用 env var）。
+- Claude 官方配置：
+  - 用户输入 ANTHROPIC_API_KEY。
+  - API Key 同样存入凭据管理器。
+  - 提供代理输入框（http/https），用于访问官方 API。
+  - 代理设置写入环境变量 HTTP_PROXY / HTTPS_PROXY（通过 winreg）。
+- 配置存储层次（由高到低优先级）：
+  1. 当前进程 os.environ（点击"启动 Claude Code"时生效）
+  2. 用户环境变量（winreg → HKCU\Environment，新终端窗口生效）
+  3. Windows 凭据管理器（API Key 加密存储，运行时读取）
+
+5.5 启动 Claude Code（Windows）
+
+- 提供一个"启动 Claude Code"按钮。
+- 点击后，程序从凭据管理器读取 API Key，设置 os.environ，然后：
+  subprocess.Popen(["cmd", "/k", "claude"], env=os.environ.copy())
+  该子进程继承当前进程的完整环境变量，配置自动生效。
+- 或者，生成一个启动脚本（start_claude.bat），放在桌面，用户双击即可启动。
+  脚本内容示例：
+  @echo off
+  set ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
+  set ANTHROPIC_MODEL=deepseek-chat
+  :: API Key 由用户首次运行时输入，或从凭据管理器获取
+  claude
+- 两种方式互补：按钮即时启动，脚本方便后续使用。
+
+================================================================================
+6. 错误处理与用户体验要求（Windows 版）
+================================================================================
+
+要求           说明
+-------------- ------------------------------------------------
+反馈明确       每一步操作必须有成功/失败/进行中的状态提示
+友好错误信息   失败时显示错误码和解决建议：
+               - "请以管理员身份重新运行本程序"
+               - "请检查网络连接（当前使用镜像：xxx）"
+               - "请暂时关闭杀毒软件（如 Defender、360、火绒）或添加白名单"
+               - "下载文件校验失败，请重试或切换镜像源"
+进度指示       使用进度条：
+               - 下载 MSI 时显示百分比 + 已下载/总大小
+               - npm 安装时使用不确定进度动画（循环滚动条）
+               - 所有耗时操作在 QThread 中执行，避免界面"假死"
+日志可复制     日志区域支持滚动，并允许用户复制内容（Ctrl+C 或右键菜单）
+二次确认       关键操作（如卸载、重置）需弹出确认对话框
+界面响应式     长时间操作时界面不应冻结（使用 QThread 处理耗时任务）
+Windows 风格   界面遵循 Windows 10/11 设计规范，使用系统字体和控件
+下载容错       支持下载失败后自动重试（最多 3 次），切换备用镜像源
+
+================================================================================
+7. 网络环境专项处理（Windows 用户痛点）
+================================================================================
+
+- 默认不依赖翻墙：
+  - Node.js 下载源（按优先级）：
+    1. 阿里云镜像：https://npmmirror.com/mirrors/node/
+    2. 华为云镜像：https://mirrors.huaweicloud.com/nodejs/
+    3. 官方源（备用）：https://nodejs.org/dist/
+    注意：registry.npmmirror.com 主要用于 npm 包；Node.js 二进制文件建议
+    使用 npmmirror.com/mirrors/node/（带 /mirrors/ 路径）。
+  - npm 源：自动配置淘宝镜像 https://registry.npmmirror.com
+- 下载文件后必须进行 SHA256 校验（Node.js 官方发布页提供 SHASUMS256.txt），
+  校验失败自动尝试下一个镜像源。
+- 若用户选择 Claude 官方模型，需提示：
+  "访问 Claude 官方 API 可能需要代理，请在下方输入代理地址（如 http://127.0.0.1:7890）"
+- Windows 防火墙提示：第一次运行 npm 或 node 命令时，Windows Defender 可能
+  弹出防火墙警告，程序应提示用户点击"允许访问"。
+- 杀毒软件（如 Defender、360、火绒）可能拦截 npm 安装，程序应检测到权限
+  错误（errno EACCES / EPERM）时提示用户临时关闭或添加白名单。
+
+================================================================================
+8. Windows 平台专项要求
+================================================================================
+
+项目           要求
+-------------- ------------------------------------------------
+操作系统       Windows 10（1809+）、Windows 11（所有版本）
+架构           仅支持 64 位（x64）
+管理员权限     启动时检测（ctypes.windll.shell32.IsUserAnAdmin）；
+               npm install -g 到系统目录时需管理员权限；
+               非管理员模式下部分功能受限，需明确告知用户
+路径处理       - 所有路径使用 Windows 反斜杠（\），注意转义
+               - 路径中避免中文和空格，建议使用英文路径
+               - 特殊关注：中国用户的 %USERPROFILE% 可能含中文
+                 （如 C:\Users\张三\），需在启动时检测，若含中文
+                 则提示用户潜在兼容性风险，建议使用英文用户名账户
+注册表操作     使用 winreg 模块读写：
+               - HKLM\SOFTWARE\Node.js（验证 Node.js 安装）
+               - HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+                 Uninstall（查找 Node.js 卸载 GUID）
+               - HKCU\Environment（写入用户环境变量）
+               - HKLM\SYSTEM\CurrentControlSet\Control\Session
+                 Manager\Environment（读取系统 PATH）
+环境变量       PATH 修改使用 winreg（严禁 setx，会截断超长 PATH）；
+               非敏感配置（BASE_URL、MODEL）可使用 winreg 写入注册表
+进程管理       主流程使用 subprocess 管理进程；
+               tasklist/taskkill 仅用于非 msiexec 场景（如检查 npm 卡死）
+命令行工具     依赖 Windows 自带的 cmd.exe 和 PowerShell；
+               不依赖 Git Bash 或 WSL
+               （Git 仅作为 Claude Code 的可选依赖，非本工具强制要求）
+卸载           - Node.js：从注册表 Uninstall 键查找产品 GUID，
+               执行 msiexec /x {GUID}
+               - Claude Code：npm uninstall -g @anthropic-ai/claude-code
+               - 清理：删除相关环境变量（winreg），清理凭据管理器条目
+
+================================================================================
+9. 安全性要求
+================================================================================
+
+- API Key 存储（强制）：
+  - 主方案：使用 Windows 凭据管理器（Credential Manager），通过 keyring
+    库（backend="wincred"）写入，API Key 不以明文出现在注册表或文件中。
+  - 降级方案：若凭据管理器不可用，写入 %USERPROFILE%\.claude.json，
+    使用 os.chmod 限制文件权限（仅当前用户可读写）。
+  - 严禁使用 setx 将 API Key 写入环境变量（注册表明文可读）。
+- 非敏感配置（BASE_URL、MODEL、代理地址等）：
+  - 可通过 winreg 写入用户环境变量（注册表），这些信息非敏感。
+- 输入过滤：
+  - API Key：非空 + 长度 >= 20 + 不含控制字符（\x00-\x1f）+ 不含空格
+  - 不硬编码 "sk-" 前缀校验（不同厂商格式各异）
+  - URL 字段：校验合法 URL 格式（urllib.parse）
+- 许可证验证：打包后集成简单的授权机制（联网验证或离线许可证文件）。
+- 文件完整性：下载的 MSI 文件必须做 SHA256 校验。
+- Windows Defender 排除：建议用户在安装目录添加 Defender 排除项，避免误报。
+
+================================================================================
+10. 打包与分发（保护源码，Windows 专属）
+================================================================================
+
+- 使用 Nuitka 将 Python 代码编译为 C 代码并生成独立 .exe：
+  nuitka --standalone --onefile --disable-console --enable-plugin=pyqt5 main.py
+  注意：Nuitka 正确标志是 --disable-console（不是 --windows-disable-console）。
+- --standalone 模式会将 Python 运行时和所有依赖打包到输出文件夹；
+  --onefile 将整个文件夹压缩为单个 .exe（启动时解压到临时目录，首次启动略慢）。
+- 使用 UPX 压缩体积（需提前安装 UPX 并加入 PATH）。
+- 使用 Inno Setup（推荐）或 NSIS 生成标准 Windows 安装包（Setup.exe）。
+- 安装包应包括：
+  - 主程序 .exe
+  - Node.js 安装包（.msi，内置备用）或自动下载脚本
+  - 必要的 DLL 和运行时库（Python 运行时、Qt5 依赖）
+- 数字签名：建议购买代码签名证书（如 DigiCert、Sectigo），对 .exe 和
+  安装包进行数字签名，避免 Windows SmartScreen 拦截和 Defender 误报。
+- 首次 Nuitka 编译 PyQt5 项目可能需要 30 分钟到 2 小时，开发周期中需
+  预留充足的打包调试时间。
+
+================================================================================
+11. 已知风险与规避方案（Windows 必须实现）
+================================================================================
+
+风险                                     规避方案
+---------------------------------------- ------------------------------------
+msiexec 进程残留导致判断错误             强制使用 subprocess.run()，直接等待
+                                         子进程结束，不依赖进程名扫描。
+
+setx 截断 PATH（致命！）                 【严禁】使用 setx 修改 PATH。
+                                          PATH 修改一律使用 winreg 模块读写
+                                          注册表，无 1024 字符限制。
+
+安装时缺少管理员权限                     程序启动时检测是否以管理员身份运行；
+                                         npm install -g 前再次检测，若权限不足
+                                         则提示用户重启提权。
+
+npm install -g 权限不足（系统级 Node.js） 检测 Node.js 安装类型；系统级安装
+                                         需要管理员权限方可执行全局 npm 安装。
+
+Windows Defender / 杀毒软件误报          对 .exe 进行数字签名；在文档中说明
+                                         如何添加排除项。
+
+npm 安装卡住或超时                       设置 timeout=300，并提供"跳过"按钮，
+                                         允许用户手动安装后继续。
+
+PATH 未刷新导致命令找不到                安装 Node.js 后立即从注册表重新读取
+                                         PATH 并更新 os.environ；不依赖系统
+                                         广播消息。
+
+注册表访问失败                           使用 try-except 捕获异常，提示用户
+                                         检查权限或手动添加 PATH。
+
+DeepSeek 模型名称/API 端点变更            提供下拉列表（常用模型）+ 自定义输入框；
+                                         ANTHROPIC_BASE_URL 允许用户自行修改。
+
+用户中途关闭 GUI                         使用临时文件标记安装状态，下次启动时
+                                         检测并提示用户上次安装未完成。
+
+中文路径（含 %USERPROFILE% 中文用户名）   启动时检测用户路径是否含非 ASCII 字符，
+                                         若含中文则提示兼容性风险；npm 前缀
+                                         建议设置为纯英文路径。
+
+下载的 MSI 被篡改或损坏                  下载后做 SHA256 校验，与官方哈希比对；
+                                         校验失败自动切换镜像源重试。
+
+npm 全局包路径不在 PATH 中               npm install -g 后通过 winreg 将
+                                         %APPDATA%\npm 添加到用户 PATH。
+
+================================================================================
+12. 测试用例（Windows 专属）
+================================================================================
+
+测试场景                                   预期结果
+------------------------------------------ ------------------------------------
+全新 Windows 10 系统，无 Node.js           点击"安装 Node.js" -> 弹出 MSI 进度条，
+                                           用户完成安装 -> 脚本自动继续 ->
+                                           安装 Claude Code -> 配置 DeepSeek Key
+                                           -> 启动成功
+
+已安装旧版 Node.js（12.x）                 检测到版本过低 -> 提示升级 ->
+                                           点击升级后弹出新 MSI 覆盖安装
+
+未以管理员身份运行                         启动时弹窗提示"建议以管理员身份运行"；
+                                           可继续但 npm install -g 前再次提示
+
+系统 Path 超过 1024 字符                   使用 winreg（非 setx）修改 PATH，
+                                           PATH 完整无截断
+
+Windows Defender 拦截 npm 安装             捕获 EACCES/EPERM -> 日志显示明确
+                                           提示 -> 引导用户添加排除项
+
+网络断开                                   下载或 npm 安装失败 -> 日志显示明确
+                                           错误 -> 提示"请检查网络连接"并显示
+                                           当前使用的镜像源
+
+用户在 MSI 界面点击"取消"                  subprocess.run() 返回 1602 ->
+                                           程序提示"用户取消了安装"，可重新尝试
+
+MSI 下载后哈希校验失败                     提示"文件校验失败" -> 自动切换备用
+                                           镜像源重新下载
+
+用户输入无效 API Key（过短、含空格等）     校验不通过 -> 提示"API Key 格式无效，
+                                           请检查（长度至少 20 字符，不含空格）"
+
+Node.js 安装路径包含中文                   启动安装前检查路径，若含中文或空格
+                                           则提示用户修改
+
+%USERPROFILE% 含中文字符                   启动时检测并警告用户潜在兼容性问题，
+                                           建议使用英文路径作为 npm 工作目录
+
+卸载功能（Node.js + Claude Code）          从注册表查找 GUID -> 调用 msiexec /x
+                                           -> 清理环境变量和凭据管理器 ->
+                                           验证 node/claude 命令已不可用
+
+================================================================================
+13. 交付物清单（Windows 版）
+================================================================================
+
+[ ] Windows 安装包（Setup.exe，基于 Inno Setup）
+[ ] 主程序可执行文件（.exe，含所有依赖）
+[ ] Node.js 安装包（.msi，或自动下载脚本，含 SHA256 校验）
+[ ] 用户使用文档（图文，PDF 格式，简体中文）
+[ ] 演示视频（可选，MP4 格式）
+[ ] 数字签名证书（如已购买）
+[ ] 源代码（可选，取决于是否开源）
+
+================================================================================
+14. 开发周期预估（Windows 版）
+================================================================================
+
+阶段                   任务                                预估时间
+---------------------- ----------------------------------- ----------
+需求澄清与原型设计     UI 设计、流程确认                   2 天
+核心功能开发           Node.js 检测/安装、Claude Code     5 天
+                       安装、模型配置（含凭据管理器集成）
+Windows 专项处理       权限检测、PATH 管理（winreg）、      3 天
+                       注册表操作、杀毒软件兼容
+异常处理与日志         完善错误捕获、日志显示、下载进度、   2 天
+                       哈希校验、镜像切换
+打包与测试             Nuitka 打包，Windows 10/11 测试    3 天
+                       （含 Nuitka 编译调试、Inno Setup）
+文档编写               用户手册（简体中文）                2 天
+总计                                                      约 17 个工作日
+
+================================================================================
+15. 附录：Windows 环境变量对照表
+================================================================================
+
+模型             环境变量                 示例值                        说明
+---------------- ------------------------ ----------------------------- ----------
+Claude 官方      ANTHROPIC_API_KEY        sk-ant-...（加密存储于        用户提供的
+                                          凭据管理器）                  Claude API Key
+DeepSeek         ANTHROPIC_BASE_URL       https://api.deepseek.com/     指向 DeepSeek
+                                          anthropic                     的兼容端点
+                 ANTHROPIC_AUTH_TOKEN     <从凭据管理器读取>            DeepSeek API Key
+                 ANTHROPIC_MODEL          deepseek-chat                 指定模型名称
+
+注意：
+- ANTHROPIC_API_KEY 和 ANTHROPIC_AUTH_TOKEN 为敏感信息，应存储在
+  Windows 凭据管理器中，运行时读取并注入 os.environ。
+- ANTHROPIC_BASE_URL 和 ANTHROPIC_MODEL 为非敏感信息，可通过
+  winreg 写入用户环境变量（HKCU\Environment）实现持久化。
+
+Windows PATH 相关：
+- Node.js 默认安装路径：C:\Program Files\nodejs\
+- npm 全局包路径：%USERPROFILE%\AppData\Roaming\npm
+- Claude Code 安装路径：%USERPROFILE%\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code
+
+================================================================================
+16. 附录：Windows 常用命令参考（供开发使用）
+================================================================================
+
+操作                        命令 / 方法
+----------------------      ------------------------------------------------
+检测 Node.js 版本           node --version
+检测 npm 版本               npm --version
+检测 Claude Code            where claude 或 claude --version
+检测管理员权限              ctypes.windll.shell32.IsUserAnAdmin()
+安全读取系统 PATH           winreg.OpenKey(HKLM, r"SYSTEM\...\Environment")
+安全添加用户 PATH           winreg.SetValueEx(key, "PATH", 0, REG_EXPAND_SZ, new_path)
+（严禁使用 setx PATH——会被 1024 字符限制截断）
+写入环境变量（非 PATH）     winreg.SetValueEx(user_env_key, "ANTHROPIC_MODEL", ...)
+                           或 PowerShell: [Environment]::SetEnvironmentVariable()
+写入凭据管理器              keyring.set_password("claude-code-tool", "deepseek", api_key)
+查找 Node.js 卸载 GUID      遍历 HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+                           Uninstall，匹配 DisplayName 含 "Node.js" 的子键
+卸载 Node.js                msiexec /x {从注册表查到的GUID} /passive
+卸载 Claude Code            npm uninstall -g @anthropic-ai/claude-code
+查看用户 PATH               echo %PATH%（cmd）或 $env:PATH（PowerShell）
+查看系统 PATH（注册表）     通过 winreg 读取（避免 reg query 输出格式难解析）
+
+================================================================================
+文档结束
